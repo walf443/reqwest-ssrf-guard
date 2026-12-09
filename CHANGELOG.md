@@ -7,14 +7,19 @@ All notable changes to this project are documented in this file.
 ### Security
 
 - `deny_local_network()` now also rejects `192.0.0.0/24` (which holds
-  Oracle Cloud's second metadata address, `192.0.0.192`), Azure WireServer
-  (`168.63.129.16`), and IPv4-compatible IPv6 addresses (`::a.b.c.d`) whose
-  embedded IPv4 address is local. All three were previously allowed.
+  Oracle Cloud's second metadata address, `192.0.0.192`) and
+  IPv4-compatible IPv6 addresses (`::a.b.c.d`) whose embedded IPv4 address
+  is local. Both were previously allowed.
 - `deny_local_network()` also rejects multicast (`224.0.0.0/4`,
   `ff00::/8`), reserved `240.0.0.0/4`, deprecated site-local `fec0::/10`,
   Teredo (`2001::/32`) and local-use NAT64 (`64:ff9b:1::/48`, RFC8215). The
   last one matters most: a network using that prefix for NAT64 could reach
   `127.0.0.1` through `64:ff9b:1::7f00:1`.
+
+### Documentation
+
+- Document that Azure WireServer (`168.63.129.16`) is not covered by
+  `deny_local_network()`, and how to deny it with `deny_cidr`.
 
 ## [0.2.0] - 2026-09-28
 

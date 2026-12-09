@@ -84,9 +84,20 @@ variants of the same, and other non-public ranges such as multicast, reserved
 `240.0.0.0/4`, Teredo and local-use NAT64. This blocks the cloud
 metadata endpoints used by AWS / GCP / Azure / DigitalOcean / Oracle /
 Hetzner / IBM (all at `169.254.169.254`), Oracle's second address
-(`192.0.0.192`), Azure WireServer (`168.63.129.16`) and Alibaba Cloud
-(`100.100.100.200`). If every address returned for a hostname is denied,
-the request fails with `PermissionDenied`.
+(`192.0.0.192`) and Alibaba Cloud (`100.100.100.200`). If every address
+returned for a hostname is denied, the request fails with `PermissionDenied`.
+
+**Azure WireServer (`168.63.129.16`) is not covered.** It is a public
+address, reachable only from Azure VMs, that serves instance configuration.
+If you run on Azure, deny it explicitly:
+
+```rust
+# use reqwest_ssrf_guard::Acl;
+let acl = Acl::new()
+    .deny_local_network()
+    .deny_cidr("168.63.129.16/32".parse().unwrap());
+# assert!(!acl.is_allowed_ip("168.63.129.16".parse().unwrap()));
+```
 
 `deny_non_default_ports()` rejects URLs with an explicit non-default port
 such as `http://example.com:6379/`, a common way to reach internal

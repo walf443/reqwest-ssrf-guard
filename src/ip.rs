@@ -5,8 +5,8 @@ use std::net::IpAddr;
 /// Concretely: IPv4 private ranges (RFC1918), loopback (`127.0.0.0/8`),
 /// link-local (`169.254.0.0/16`), shared / CGNAT (`100.64.0.0/10`, RFC6598
 /// — covers Alibaba Cloud's `100.100.100.200` metadata endpoint),
-/// `0.0.0.0/8`, IETF protocol assignments (`192.0.0.0/24`), Azure WireServer
-/// (`168.63.129.16`), multicast (`224.0.0.0/4`), reserved (`240.0.0.0/4`,
+/// `0.0.0.0/8`, IETF protocol assignments (`192.0.0.0/24`), multicast
+/// (`224.0.0.0/4`), reserved (`240.0.0.0/4`,
 /// including broadcast); IPv6 loopback (`::1`), unspecified (`::`), unique
 /// local (`fc00::/7`), link-local (`fe80::/10`), site-local (`fec0::/10`),
 /// multicast (`ff00::/8`), Teredo (`2001::/32`), local-use NAT64
@@ -18,10 +18,14 @@ use std::net::IpAddr;
 ///
 /// AWS / GCP / Azure / DigitalOcean / Oracle / Hetzner / IBM Cloud
 /// metadata endpoints all live in `169.254.169.254` (link-local) and are
-/// therefore covered. Oracle also serves metadata at `192.0.0.192`, and Azure
-/// serves instance configuration from `168.63.129.16`; both are covered. AWS
-/// IPv6 metadata (`fd00:ec2::254`) falls inside the IPv6 ULA range and is
-/// covered too.
+/// therefore covered. Oracle also serves metadata at `192.0.0.192`, which is
+/// covered by `192.0.0.0/24`. AWS IPv6 metadata (`fd00:ec2::254`) falls
+/// inside the IPv6 ULA range and is covered too.
+///
+/// **Not covered:** Azure WireServer (`168.63.129.16`). It is a public
+/// address reachable from Azure VMs that serves instance configuration, so
+/// it is outside the scope of "local network". On Azure, deny it
+/// explicitly with `Acl::deny_cidr("168.63.129.16/32".parse().unwrap())`.
 pub fn is_local_network(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
@@ -38,8 +42,6 @@ pub fn is_local_network(ip: IpAddr) -> bool {
                 // 192.0.0.0/24 — IETF protocol assignments (RFC6890), includes
                 // Oracle Cloud's 192.0.0.192 metadata endpoint
                 || (oct[0] == 192 && oct[1] == 0 && oct[2] == 0)
-                // Azure WireServer: public, but only reachable from Azure VMs
-                || oct == [168, 63, 129, 16]
                 // 240.0.0.0/4 — reserved, used as extra private space by
                 // some networks (e.g. GKE)
                 || oct[0] >= 240
@@ -203,26 +205,27 @@ mod tests {
     }
 
     #[test]
-    fn denies_oracle_and_azure_metadata() {
+    fn denies_oracle_metadata() {
         // Oracle Cloud also serves instance metadata at 192.0.0.192, inside
         // 192.0.0.0/24 (IETF protocol assignments, RFC6890).
         for ip in ["192.0.0.0", "192.0.0.192", "192.0.0.255"] {
             assert!(is_local_network(v4(ip)), "{ip} should be denied");
         }
-        // Azure WireServer is a public address reachable only from Azure VMs.
-        assert!(is_local_network(v4("168.63.129.16")), "Azure WireServer");
     }
 
     #[test]
-    fn allows_addresses_adjacent_to_oracle_and_azure_metadata() {
-        for ip in [
-            "191.255.255.255",
-            "192.0.1.0",
-            "168.63.129.15",
-            "168.63.129.17",
-        ] {
+    fn allows_addresses_adjacent_to_oracle_metadata() {
+        for ip in ["191.255.255.255", "192.0.1.0"] {
             assert!(!is_local_network(v4(ip)), "{ip} should be allowed");
         }
+    }
+
+    #[test]
+    fn azure_wireserver_is_not_local() {
+        // Azure WireServer is a public address and intentionally outside
+        // the scope of is_local_network; users on Azure deny it explicitly
+        // with deny_cidr (see the doc comment and README).
+        assert!(!is_local_network(v4("168.63.129.16")));
     }
 
     #[test]
