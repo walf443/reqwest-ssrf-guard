@@ -4,6 +4,7 @@ use std::sync::Arc;
 use ipnet::IpNet;
 use reqwest::Url;
 
+use crate::ip::embedded_ipv4;
 use crate::{AclError, is_local_network};
 
 /// A composable ACL built from allow/deny rules.
@@ -29,6 +30,54 @@ use crate::{AclError, is_local_network};
 /// 2. Else any IP `deny_*` rule matches → deny.
 /// 3. Else fall back to the default (allow, unless flipped via
 ///    [`default_deny`](Self::default_deny)).
+///
+/// IPv6 addresses that carry an IPv4 destination (IPv4-mapped
+/// `::ffff:a.b.c.d`, IPv4-compatible `::a.b.c.d`, IPv4-translated
+/// `::ffff:0:a.b.c.d`, NAT64 `64:ff9b::/96` and 6to4 `2002::/16`) are
+/// checked against `deny_*` rules twice: once as-is and once as the embedded
+/// IPv4 address. An IPv4 deny rule such as `deny_cidr("203.0.113.0/24")`
+/// therefore also rejects `::ffff:203.0.113.5`.
+///
+/// `allow_*` rules, by contrast, match only the address as-is. This is
+/// deliberate:
+///
+/// * An explicit allow wins over every deny rule. If IPv4 allow rules also
+///   matched embedded addresses, `allow_cidr("93.184.215.0/24")` would
+///   override a `deny_cidr("2002::/16")` that blocks 6to4 on purpose.
+///   Because only deny rules see the embedded address, this check never
+///   allows anything that the as-is rules would deny.
+/// * The embedded IPv4 address is not always the same destination. For 6to4,
+///   `2002:aabb:ccdd::/48` is a whole IPv6 network behind the 6to4 router at
+///   `aa.bb.cc.dd`, so allowing that IPv4 address must not allow the network.
+///
+/// As a consequence, an IPv4 allowlist does not cover the same hosts reached
+/// through IPv6 on an IPv6-only network with NAT64/DNS64, where IPv4-only
+/// hosts resolve to `64:ff9b::a.b.c.d`. Allow the IPv6 form explicitly
+/// there:
+///
+/// ```
+/// # use reqwest_ssrf_guard::Acl;
+/// let acl = Acl::new()
+///     .default_deny()
+///     .allow_cidr("93.184.215.0/24".parse().unwrap())
+///     // Same hosts via the NAT64 well-known prefix (64:ff9b::93.184.215.0/120).
+///     .allow_cidr("64:ff9b::5db8:d700/120".parse().unwrap());
+/// assert!(acl.is_allowed_ip("93.184.215.14".parse().unwrap()));
+/// assert!(acl.is_allowed_ip("64:ff9b::5db8:d70e".parse().unwrap()));
+/// ```
+///
+/// Forms whose embedded IPv4 position is not fixed are **not** unwrapped:
+/// local-use NAT64 (`64:ff9b:1::/48`), network-specific NAT64 prefixes,
+/// Teredo (`2001::/32`) and ISATAP interface identifiers. If your network
+/// routes such a prefix to a translator or relay, deny the whole prefix with
+/// [`deny_cidr`](Self::deny_cidr). ([`deny_local_network`](Self::deny_local_network)
+/// already denies `64:ff9b:1::/48` and Teredo outright.)
+///
+/// Because an explicit allow wins, a broad IPv6 allow rule also allows the
+/// translator forms inside it. For example `allow_cidr("2000::/3")` covers
+/// 6to4 (`2002::/16`), so `2002:7f00:1::` would be allowed even though it
+/// carries `127.0.0.1`. Keep IPv6 allow rules narrow, or exclude those
+/// prefixes from them.
 ///
 /// Rule order does not matter within a layer.
 ///
@@ -108,6 +157,10 @@ impl Acl {
     }
 
     /// Deny any IP for which `f` returns true.
+    ///
+    /// For IPv6 addresses carrying an IPv4 destination (e.g.
+    /// `::ffff:a.b.c.d`), `f` is also called with the embedded IPv4 address
+    /// — see the [evaluation rules](Self#evaluation).
     pub fn deny_ip_when<F>(mut self, f: F) -> Self
     where
         F: Fn(IpAddr) -> bool + Send + Sync + 'static,
@@ -117,7 +170,8 @@ impl Acl {
     }
 
     /// Allow any IP for which `f` returns true. Explicit allow overrides any
-    /// matching deny rule.
+    /// matching deny rule. Unlike deny rules, `f` only sees the address
+    /// as-is, never an IPv4 address embedded in an IPv6 one.
     pub fn allow_ip_when<F>(mut self, f: F) -> Self
     where
         F: Fn(IpAddr) -> bool + Send + Sync + 'static,
@@ -260,12 +314,16 @@ impl Acl {
     /// Return `true` if connecting to `ip` is permitted by the IP-layer
     /// rules (host rules are not consulted here).
     pub fn is_allowed_ip(&self, ip: IpAddr) -> bool {
+        // An IPv6 address carrying an IPv4 destination can reach that IPv4
+        // host, so deny rules must also see the embedded address. Allow
+        // rules deliberately do not, which keeps this strictly fail-closed.
+        let embedded = embedded_ipv4(ip).map(IpAddr::V4);
         let mut explicit_allow = false;
         let mut explicit_deny = false;
         for rule in &self.rules {
             match rule {
                 Rule::Allow(f) if f(ip) => explicit_allow = true,
-                Rule::Deny(f) if f(ip) => explicit_deny = true,
+                Rule::Deny(f) if f(ip) || embedded.is_some_and(|v4| f(v4)) => explicit_deny = true,
                 _ => {}
             }
         }
@@ -404,6 +462,60 @@ mod tests {
         assert!(!acl.is_allowed_ip(v4("192.168.0.1"))); // still denied
         assert!(acl.is_allowed_ip(v4("192.168.1.100"))); // exception
         assert!(acl.is_allowed_ip(v4("8.8.8.8"))); // default allow
+    }
+
+    #[test]
+    fn acl_ipv4_deny_rules_match_embedded_ipv4() {
+        // An IPv4 deny rule must not be bypassable by wrapping the same
+        // destination in an IPv6 address.
+        let acl = Acl::new()
+            .deny_cidr(cidr("203.0.113.0/24"))
+            .deny_ip_when(|ip| ip == v4("198.51.100.7"));
+        for ip in [
+            "::ffff:203.0.113.5",
+            "::203.0.113.5",
+            "::ffff:0:203.0.113.5",
+            "64:ff9b::203.0.113.5",
+            "2002:cb00:7105::",
+            "::ffff:198.51.100.7",
+        ] {
+            assert!(!acl.is_allowed_ip(v6(ip)), "{ip} should be denied");
+        }
+        assert!(!acl.is_allowed_ip(v4("203.0.113.5")));
+        // Unrelated addresses, wrapped or not, are unaffected.
+        assert!(acl.is_allowed_ip(v4("8.8.8.8")));
+        assert!(acl.is_allowed_ip(v6("::ffff:8.8.8.8")));
+        assert!(acl.is_allowed_ip(v6("2606:4700:4700::1111")));
+    }
+
+    #[test]
+    fn acl_azure_wireserver_workaround_covers_ipv6_forms() {
+        // The README's documented workaround for Azure WireServer.
+        let acl = Acl::new()
+            .deny_local_network()
+            .deny_cidr(cidr("168.63.129.16/32"));
+        assert!(!acl.is_allowed_ip(v4("168.63.129.16")));
+        assert!(!acl.is_allowed_ip(v6("::ffff:168.63.129.16")));
+        assert!(!acl.is_allowed_ip(v6("64:ff9b::a83f:8110")));
+    }
+
+    #[test]
+    fn acl_ipv4_allow_rules_do_not_match_embedded_ipv4() {
+        // Allow rules see only the address as-is: an IPv4 allow rule must
+        // not open a path through an IPv6 translator form.
+        let acl = Acl::new()
+            .default_deny()
+            .allow_cidr(cidr("93.184.215.0/24"));
+        assert!(acl.is_allowed_ip(v4("93.184.215.14")));
+        assert!(!acl.is_allowed_ip(v6("::ffff:93.184.215.14")));
+        assert!(!acl.is_allowed_ip(v6("2002:5db8:d70e::")));
+
+        // An IPv4 allow exception does not override a deny that matches the
+        // IPv6 form, either.
+        let acl = Acl::new()
+            .deny_cidr(cidr("2002::/16"))
+            .allow_cidr(cidr("93.184.215.0/24"));
+        assert!(!acl.is_allowed_ip(v6("2002:5db8:d70e::")));
     }
 
     #[test]

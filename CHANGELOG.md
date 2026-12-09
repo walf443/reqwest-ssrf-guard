@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file.
 
 ### Security
 
+#### `deny_local_network()` missed some non-public ranges (GHSA-35wc-4f6q-j88j)
+
 - `deny_local_network()` now also rejects `192.0.0.0/24` (which holds
   Oracle Cloud Classic's metadata address, `192.0.0.192`) and
   IPv4-compatible IPv6 addresses (`::a.b.c.d`) whose embedded IPv4 address
@@ -21,7 +23,7 @@ All notable changes to this project are documented in this file.
 - If you relied on any of the newly denied addresses, re-allow them with
   `allow_cidr`, which takes precedence over `deny_local_network()`.
 
-Thanks to @notzenco for reporting these issues.
+Thanks to @notzenco for reporting this issue.
 
 The following ranges are intentionally **not** denied by
 `deny_local_network()`:
@@ -35,6 +37,21 @@ The following ranges are intentionally **not** denied by
 - Azure WireServer (`168.63.129.16`): a public address; see below.
 
 Use `deny_cidr` if you need any of them denied.
+
+#### IPv4 deny rules could be bypassed via IPv6-embedded addresses (GHSA-7x3m-3gp9-wcpf)
+
+- IPv4 deny rules added with `deny_cidr` / `deny_ip_when` could be bypassed
+  by an IPv6 address carrying the same IPv4 destination, e.g.
+  `::ffff:203.0.113.5` as an IP literal or an attacker-controlled AAAA
+  record. Deny rules are now also checked against the embedded IPv4
+  address (IPv4-mapped, IPv4-compatible, IPv4-translated, NAT64
+  `64:ff9b::/96` and 6to4). Allow rules still match only the address
+  as-is. `deny_local_network()` was not affected.
+- Forms whose IPv4 position is not fixed (local-use NAT64
+  `64:ff9b:1::/48`, network-specific NAT64 prefixes, Teredo, ISATAP) are
+  not unwrapped. If your network routes such a prefix, deny it with
+  `deny_cidr`; `deny_local_network()` already denies `64:ff9b:1::/48` and
+  Teredo outright.
 
 ### Documentation
 
