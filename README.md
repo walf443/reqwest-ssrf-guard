@@ -83,7 +83,7 @@ shared / CGNAT (`100.64.0.0/10`, RFC6598), IPv6 ULA / link-local, IPv4-mapped
 variants of the same, and other non-public ranges such as multicast, reserved
 `240.0.0.0/4`, Teredo and local-use NAT64. This blocks the cloud
 metadata endpoints used by AWS / GCP / Azure / DigitalOcean / Oracle /
-Hetzner / IBM (all at `169.254.169.254`), Oracle's second address
+Hetzner / IBM (all at `169.254.169.254`), Oracle Cloud Classic
 (`192.0.0.192`) and Alibaba Cloud (`100.100.100.200`). If every address
 returned for a hostname is denied, the request fails with `PermissionDenied`.
 

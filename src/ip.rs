@@ -5,21 +5,25 @@ use std::net::IpAddr;
 /// Concretely: IPv4 private ranges (RFC1918), loopback (`127.0.0.0/8`),
 /// link-local (`169.254.0.0/16`), shared / CGNAT (`100.64.0.0/10`, RFC6598
 /// — covers Alibaba Cloud's `100.100.100.200` metadata endpoint),
-/// `0.0.0.0/8`, IETF protocol assignments (`192.0.0.0/24`), multicast
-/// (`224.0.0.0/4`), reserved (`240.0.0.0/4`,
-/// including broadcast); IPv6 loopback (`::1`), unspecified (`::`), unique
-/// local (`fc00::/7`), link-local (`fe80::/10`), site-local (`fec0::/10`),
-/// multicast (`ff00::/8`), Teredo (`2001::/32`), local-use NAT64
-/// (`64:ff9b:1::/48`, RFC8215), IPv4-mapped (`::ffff:a.b.c.d`) and
-/// IPv4-compatible (`::a.b.c.d`) variants of the above, and IPv4 addresses
-/// embedded in
-/// NAT64 (`64:ff9b::/96`, RFC6052) or 6to4 (`2002::/16`, RFC3056) addresses
-/// (e.g. `64:ff9b::7f00:1` resolves to `127.0.0.1`).
+/// `0.0.0.0/8`, IETF protocol assignments (`192.0.0.0/24`, RFC6890),
+/// multicast (`224.0.0.0/4`), reserved (`240.0.0.0/4`, RFC1112, including
+/// broadcast); IPv6 loopback (`::1`), unspecified (`::`), unique local
+/// (`fc00::/7`), link-local (`fe80::/10`), deprecated site-local
+/// (`fec0::/10`, RFC3879), multicast (`ff00::/8`), Teredo (`2001::/32`),
+/// local-use NAT64 (`64:ff9b:1::/48`, RFC8215), IPv4-mapped
+/// (`::ffff:a.b.c.d`), IPv4-compatible (`::a.b.c.d`) and IPv4-translated
+/// (`::ffff:0:a.b.c.d`, RFC7915) variants of the above, and IPv4 addresses
+/// embedded in NAT64 (`64:ff9b::/96`, RFC6052) or 6to4 (`2002::/16`,
+/// RFC3056) addresses (e.g. `64:ff9b::7f00:1` resolves to `127.0.0.1`).
+///
+/// NAT64 deployments using a network-specific prefix (anything other than
+/// `64:ff9b::/96` or `64:ff9b:1::/48`) cannot be recognised generically; on
+/// such networks, deny the prefix explicitly with `Acl::deny_cidr`.
 ///
 /// AWS / GCP / Azure / DigitalOcean / Oracle / Hetzner / IBM Cloud
 /// metadata endpoints all live in `169.254.169.254` (link-local) and are
-/// therefore covered. Oracle also serves metadata at `192.0.0.192`, which is
-/// covered by `192.0.0.0/24`. AWS IPv6 metadata (`fd00:ec2::254`) falls
+/// therefore covered. Oracle Cloud Classic additionally serves metadata at
+/// `192.0.0.192`, covered by `192.0.0.0/24`. AWS IPv6 metadata (`fd00:ec2::254`) falls
 /// inside the IPv6 ULA range and is covered too.
 ///
 /// **Not covered:** Azure WireServer (`168.63.129.16`). It is a public
@@ -33,17 +37,20 @@ pub fn is_local_network(ip: IpAddr) -> bool {
             v4.is_private()
                 || v4.is_loopback()
                 || v4.is_link_local()
-                || v4.is_broadcast()
                 || v4.is_multicast()
                 // 0.0.0.0/8 ("this network")
                 || oct[0] == 0
                 // 100.64.0.0/10 — RFC6598 shared address space / CGNAT
                 || (oct[0] == 100 && (oct[1] & 0xc0) == 0x40)
                 // 192.0.0.0/24 — IETF protocol assignments (RFC6890), includes
-                // Oracle Cloud's 192.0.0.192 metadata endpoint
+                // Oracle Cloud Classic's 192.0.0.192 metadata endpoint. The
+                // whole block is denied, including the globally reachable
+                // PCP / TURN anycast addresses 192.0.0.9 and 192.0.0.10,
+                // which are not HTTP targets.
                 || (oct[0] == 192 && oct[1] == 0 && oct[2] == 0)
                 // 240.0.0.0/4 — reserved, used as extra private space by
-                // some networks (e.g. GKE)
+                // some networks (e.g. GKE). Also contains the limited
+                // broadcast address 255.255.255.255.
                 || oct[0] >= 240
         }
         IpAddr::V6(v6) => {
@@ -74,12 +81,14 @@ pub fn is_local_network(ip: IpAddr) -> bool {
                 return true;
             }
             // IPv4-mapped (::ffff:a.b.c.d) and the deprecated IPv4-compatible
-            // form (::a.b.c.d) — delegate to v4 check
+            // form (::a.b.c.d) — delegate to v4 check. `::` and `::1` were
+            // already handled above.
             if let Some(v4) = v6.to_ipv4() {
                 return is_local_network(IpAddr::V4(v4));
             }
-            // NAT64 well-known prefix (64:ff9b::/96, RFC6052) and 6to4
-            // (2002::/16, RFC3056) embed an IPv4 address that can be used to
+            // NAT64 well-known prefix (64:ff9b::/96, RFC6052), 6to4
+            // (2002::/16, RFC3056) and IPv4-translated (::ffff:0:0:0/96,
+            // RFC7915) addresses embed an IPv4 address that can be used to
             // reach an internal v4 target via a translating gateway. Extract
             // it and re-check against the v4 rules.
             if let Some(v4) = embedded_ipv4(segs) {
@@ -91,7 +100,8 @@ pub fn is_local_network(ip: IpAddr) -> bool {
 }
 
 /// Extracts an IPv4 address embedded in an IPv6 address via the NAT64
-/// well-known prefix (`64:ff9b::/96`, RFC6052) or 6to4 (`2002::/16`, RFC3056).
+/// well-known prefix (`64:ff9b::/96`, RFC6052), 6to4 (`2002::/16`, RFC3056)
+/// or the SIIT IPv4-translated prefix (`::ffff:0:0:0/96`, RFC7915).
 ///
 /// These transition mechanisms carry an IPv4 destination inside the IPv6
 /// address, so e.g. `64:ff9b::7f00:1` maps to `127.0.0.1` and `2002:7f00:1::`
@@ -104,6 +114,22 @@ fn embedded_ipv4(segs: [u16; 8]) -> Option<std::net::Ipv4Addr> {
         && segs[2] == 0
         && segs[3] == 0
         && segs[4] == 0
+        && segs[5] == 0
+    {
+        return Some(std::net::Ipv4Addr::new(
+            (segs[6] >> 8) as u8,
+            (segs[6] & 0xff) as u8,
+            (segs[7] >> 8) as u8,
+            (segs[7] & 0xff) as u8,
+        ));
+    }
+    // IPv4-translated ::ffff:0:0:0/96 (SIIT, RFC7915) — IPv4 is the last
+    // 32 bits. Not covered by `Ipv6Addr::to_ipv4`.
+    if segs[0] == 0
+        && segs[1] == 0
+        && segs[2] == 0
+        && segs[3] == 0
+        && segs[4] == 0xffff
         && segs[5] == 0
     {
         return Some(std::net::Ipv4Addr::new(
@@ -165,7 +191,7 @@ mod tests {
             "8.8.8.8",
             "172.15.0.1",
             "172.32.0.1",
-            "192.0.2.1",
+            "93.184.215.14",
         ] {
             assert!(!is_local_network(v4(ip)), "{ip} should be allowed");
         }
@@ -208,9 +234,19 @@ mod tests {
     fn denies_oracle_metadata() {
         // Oracle Cloud also serves instance metadata at 192.0.0.192, inside
         // 192.0.0.0/24 (IETF protocol assignments, RFC6890).
-        for ip in ["192.0.0.0", "192.0.0.192", "192.0.0.255"] {
+        // The whole block is denied, including the PCP / TURN anycast
+        // addresses 192.0.0.9 and 192.0.0.10.
+        for ip in [
+            "192.0.0.0",
+            "192.0.0.9",
+            "192.0.0.10",
+            "192.0.0.192",
+            "192.0.0.255",
+        ] {
             assert!(is_local_network(v4(ip)), "{ip} should be denied");
         }
+        assert!(is_local_network(v6("::ffff:192.0.0.192")));
+        assert!(is_local_network(v6("::c000:c0")), "IPv4-compatible");
     }
 
     #[test]
@@ -270,7 +306,7 @@ mod tests {
 
     #[test]
     fn allows_public_ipv6() {
-        for ip in ["2001:db8::1", "2606:4700:4700::1111"] {
+        for ip in ["2001:4860:4860::8888", "2606:4700:4700::1111"] {
             assert!(!is_local_network(v6(ip)), "{ip} should be allowed");
         }
     }
@@ -315,6 +351,19 @@ mod tests {
         ] {
             assert!(is_local_network(v6(ip)), "{ip} should be denied");
         }
+    }
+
+    #[test]
+    fn denies_ipv4_translated_local() {
+        // ::ffff:0:a.b.c.d (SIIT, RFC7915) with a local IPv4 embedded.
+        assert!(is_local_network(v6("::ffff:0:7f00:1")), "127.0.0.1");
+        assert!(is_local_network(v6("::ffff:0:a00:1")), "10.0.0.1");
+        assert!(
+            is_local_network(v6("::ffff:0:a9fe:a9fe")),
+            "169.254.169.254 IMDS"
+        );
+        // A translated public address must still be allowed.
+        assert!(!is_local_network(v6("::ffff:0:808:808")), "8.8.8.8");
     }
 
     #[test]

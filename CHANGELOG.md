@@ -7,7 +7,7 @@ All notable changes to this project are documented in this file.
 ### Security
 
 - `deny_local_network()` now also rejects `192.0.0.0/24` (which holds
-  Oracle Cloud's second metadata address, `192.0.0.192`) and
+  Oracle Cloud Classic's metadata address, `192.0.0.192`) and
   IPv4-compatible IPv6 addresses (`::a.b.c.d`) whose embedded IPv4 address
   is local. Both were previously allowed.
 - `deny_local_network()` also rejects multicast (`224.0.0.0/4`,
@@ -15,6 +15,26 @@ All notable changes to this project are documented in this file.
   Teredo (`2001::/32`) and local-use NAT64 (`64:ff9b:1::/48`, RFC8215). The
   last one matters most: a network using that prefix for NAT64 could reach
   `127.0.0.1` through `64:ff9b:1::7f00:1`.
+- IPv4-translated IPv6 addresses (`::ffff:0:a.b.c.d`, SIIT, RFC7915) are
+  now unwrapped and checked against the IPv4 rules, like IPv4-mapped and
+  IPv4-compatible addresses.
+- If you relied on any of the newly denied addresses, re-allow them with
+  `allow_cidr`, which takes precedence over `deny_local_network()`.
+
+Thanks to @notzenco for reporting these issues.
+
+The following ranges are intentionally **not** denied by
+`deny_local_network()`:
+
+- `198.18.0.0/15` (benchmarking): proxies such as Clash and Surge use it
+  for fake-IP DNS, where every hostname resolves into this range, so
+  denying it would break all requests in those environments.
+- Documentation ranges (`192.0.2.0/24`, `198.51.100.0/24`,
+  `203.0.113.0/24`, `2001:db8::/32`): not routed to internal services in
+  practice.
+- Azure WireServer (`168.63.129.16`): a public address; see below.
+
+Use `deny_cidr` if you need any of them denied.
 
 ### Documentation
 
