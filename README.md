@@ -13,7 +13,7 @@ validated automatically and you can keep using the client like any other
 
 ```toml
 [dependencies]
-reqwest-ssrf-guard = { version = "0.2", features = ["middleware"] }
+reqwest-ssrf-guard = { version = "0.3", features = ["middleware"] }
 ```
 
 ```rust
@@ -306,7 +306,7 @@ before every outgoing request:
 
 ```toml
 [dependencies]
-reqwest-ssrf-guard = { version = "0.2", features = ["middleware"] }
+reqwest-ssrf-guard = { version = "0.3", features = ["middleware"] }
 ```
 
 ```rust

@@ -1,6 +1,6 @@
 [package]
 name = "reqwest-ssrf-guard"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.87"
 description = "Mitigate SSRF and DNS rebinding in reqwest by filtering DNS results, redirects, and URL literals"
