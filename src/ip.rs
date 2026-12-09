@@ -6,10 +6,13 @@ use std::net::IpAddr;
 /// link-local (`169.254.0.0/16`), shared / CGNAT (`100.64.0.0/10`, RFC6598
 /// — covers Alibaba Cloud's `100.100.100.200` metadata endpoint),
 /// `0.0.0.0/8`, IETF protocol assignments (`192.0.0.0/24`), Azure WireServer
-/// (`168.63.129.16`), broadcast; IPv6 loopback (`::1`), unspecified (`::`),
-/// unique local (`fc00::/7`), link-local (`fe80::/10`), IPv4-mapped
-/// (`::ffff:a.b.c.d`) and IPv4-compatible (`::a.b.c.d`) variants of the
-/// above, and IPv4 addresses embedded in
+/// (`168.63.129.16`), multicast (`224.0.0.0/4`), reserved (`240.0.0.0/4`,
+/// including broadcast); IPv6 loopback (`::1`), unspecified (`::`), unique
+/// local (`fc00::/7`), link-local (`fe80::/10`), site-local (`fec0::/10`),
+/// multicast (`ff00::/8`), Teredo (`2001::/32`), local-use NAT64
+/// (`64:ff9b:1::/48`, RFC8215), IPv4-mapped (`::ffff:a.b.c.d`) and
+/// IPv4-compatible (`::a.b.c.d`) variants of the above, and IPv4 addresses
+/// embedded in
 /// NAT64 (`64:ff9b::/96`, RFC6052) or 6to4 (`2002::/16`, RFC3056) addresses
 /// (e.g. `64:ff9b::7f00:1` resolves to `127.0.0.1`).
 ///
@@ -27,6 +30,7 @@ pub fn is_local_network(ip: IpAddr) -> bool {
                 || v4.is_loopback()
                 || v4.is_link_local()
                 || v4.is_broadcast()
+                || v4.is_multicast()
                 // 0.0.0.0/8 ("this network")
                 || oct[0] == 0
                 // 100.64.0.0/10 — RFC6598 shared address space / CGNAT
@@ -36,12 +40,29 @@ pub fn is_local_network(ip: IpAddr) -> bool {
                 || (oct[0] == 192 && oct[1] == 0 && oct[2] == 0)
                 // Azure WireServer: public, but only reachable from Azure VMs
                 || oct == [168, 63, 129, 16]
+                // 240.0.0.0/4 — reserved, used as extra private space by
+                // some networks (e.g. GKE)
+                || oct[0] >= 240
         }
         IpAddr::V6(v6) => {
-            if v6.is_loopback() || v6.is_unspecified() {
+            if v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() {
                 return true;
             }
             let segs = v6.segments();
+            // Deprecated site-local fec0::/10, still routed by some stacks
+            if segs[0] & 0xffc0 == 0xfec0 {
+                return true;
+            }
+            // Teredo 2001::/32 tunnels to an IPv4 host; never a direct
+            // destination
+            if segs[0] == 0x2001 && segs[1] == 0 {
+                return true;
+            }
+            // Local-use NAT64 64:ff9b:1::/48 (RFC8215). The operator picks
+            // where the IPv4 address sits, so deny the whole prefix.
+            if segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 1 {
+                return true;
+            }
             // Unique local fc00::/7
             if segs[0] & 0xfe00 == 0xfc00 {
                 return true;
@@ -205,6 +226,39 @@ mod tests {
     }
 
     #[test]
+    fn denies_ipv4_multicast_and_reserved() {
+        // 224.0.0.0/4 multicast and 240.0.0.0/4 reserved (used as extra
+        // private space by some networks, e.g. GKE).
+        for ip in [
+            "224.0.0.1",
+            "239.255.255.255",
+            "240.0.0.1",
+            "254.255.255.255",
+        ] {
+            assert!(is_local_network(v4(ip)), "{ip} should be denied");
+        }
+        assert!(!is_local_network(v4("223.255.255.255")));
+    }
+
+    #[test]
+    fn denies_ipv6_multicast_and_site_local() {
+        // ff00::/8 multicast and deprecated site-local fec0::/10.
+        for ip in ["ff02::1", "ff0e::1", "fec0::1", "feff:ffff::1"] {
+            assert!(is_local_network(v6(ip)), "{ip} should be denied");
+        }
+    }
+
+    #[test]
+    fn denies_teredo() {
+        // 2001::/32 tunnels to an IPv4 address and is never a direct
+        // destination.
+        for ip in ["2001::1", "2001:0:4136:e378:8000:63bf:3fff:fdd2"] {
+            assert!(is_local_network(v6(ip)), "{ip} should be denied");
+        }
+        assert!(!is_local_network(v6("2001:4860:4860::8888")));
+    }
+
+    #[test]
     fn denies_ipv6_local() {
         for ip in ["::1", "::", "fc00::1", "fd12:3456::1", "fe80::1"] {
             assert!(is_local_network(v6(ip)), "{ip} should be denied");
@@ -245,6 +299,19 @@ mod tests {
         );
         // A NAT64-embedded public address must still be allowed.
         assert!(!is_local_network(v6("64:ff9b::808:808")), "8.8.8.8");
+    }
+
+    #[test]
+    fn denies_local_use_nat64() {
+        // 64:ff9b:1::/48 (RFC8215) is local-use NAT64 space. Operators choose
+        // where the IPv4 address sits, so deny the whole prefix.
+        for ip in [
+            "64:ff9b:1::7f00:1",
+            "64:ff9b:1::a9fe:a9fe",
+            "64:ff9b:1::808:808",
+        ] {
+            assert!(is_local_network(v6(ip)), "{ip} should be denied");
+        }
     }
 
     #[test]
