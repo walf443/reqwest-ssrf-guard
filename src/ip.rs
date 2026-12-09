@@ -5,16 +5,20 @@ use std::net::IpAddr;
 /// Concretely: IPv4 private ranges (RFC1918), loopback (`127.0.0.0/8`),
 /// link-local (`169.254.0.0/16`), shared / CGNAT (`100.64.0.0/10`, RFC6598
 /// — covers Alibaba Cloud's `100.100.100.200` metadata endpoint),
-/// `0.0.0.0/8`, broadcast; IPv6 loopback (`::1`), unspecified (`::`),
+/// `0.0.0.0/8`, IETF protocol assignments (`192.0.0.0/24`), Azure WireServer
+/// (`168.63.129.16`), broadcast; IPv6 loopback (`::1`), unspecified (`::`),
 /// unique local (`fc00::/7`), link-local (`fe80::/10`), IPv4-mapped
-/// (`::ffff:a.b.c.d`) variants of the above, and IPv4 addresses embedded in
+/// (`::ffff:a.b.c.d`) and IPv4-compatible (`::a.b.c.d`) variants of the
+/// above, and IPv4 addresses embedded in
 /// NAT64 (`64:ff9b::/96`, RFC6052) or 6to4 (`2002::/16`, RFC3056) addresses
 /// (e.g. `64:ff9b::7f00:1` resolves to `127.0.0.1`).
 ///
 /// AWS / GCP / Azure / DigitalOcean / Oracle / Hetzner / IBM Cloud
 /// metadata endpoints all live in `169.254.169.254` (link-local) and are
-/// therefore covered. AWS IPv6 metadata (`fd00:ec2::254`) falls inside the
-/// IPv6 ULA range and is covered too.
+/// therefore covered. Oracle also serves metadata at `192.0.0.192`, and Azure
+/// serves instance configuration from `168.63.129.16`; both are covered. AWS
+/// IPv6 metadata (`fd00:ec2::254`) falls inside the IPv6 ULA range and is
+/// covered too.
 pub fn is_local_network(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
@@ -27,6 +31,11 @@ pub fn is_local_network(ip: IpAddr) -> bool {
                 || oct[0] == 0
                 // 100.64.0.0/10 — RFC6598 shared address space / CGNAT
                 || (oct[0] == 100 && (oct[1] & 0xc0) == 0x40)
+                // 192.0.0.0/24 — IETF protocol assignments (RFC6890), includes
+                // Oracle Cloud's 192.0.0.192 metadata endpoint
+                || (oct[0] == 192 && oct[1] == 0 && oct[2] == 0)
+                // Azure WireServer: public, but only reachable from Azure VMs
+                || oct == [168, 63, 129, 16]
         }
         IpAddr::V6(v6) => {
             if v6.is_loopback() || v6.is_unspecified() {
@@ -41,8 +50,9 @@ pub fn is_local_network(ip: IpAddr) -> bool {
             if segs[0] & 0xffc0 == 0xfe80 {
                 return true;
             }
-            // IPv4-mapped (::ffff:a.b.c.d) — delegate to v4 check
-            if let Some(v4) = v6.to_ipv4_mapped() {
+            // IPv4-mapped (::ffff:a.b.c.d) and the deprecated IPv4-compatible
+            // form (::a.b.c.d) — delegate to v4 check
+            if let Some(v4) = v6.to_ipv4() {
                 return is_local_network(IpAddr::V4(v4));
             }
             // NAT64 well-known prefix (64:ff9b::/96, RFC6052) and 6to4
@@ -172,6 +182,29 @@ mod tests {
     }
 
     #[test]
+    fn denies_oracle_and_azure_metadata() {
+        // Oracle Cloud also serves instance metadata at 192.0.0.192, inside
+        // 192.0.0.0/24 (IETF protocol assignments, RFC6890).
+        for ip in ["192.0.0.0", "192.0.0.192", "192.0.0.255"] {
+            assert!(is_local_network(v4(ip)), "{ip} should be denied");
+        }
+        // Azure WireServer is a public address reachable only from Azure VMs.
+        assert!(is_local_network(v4("168.63.129.16")), "Azure WireServer");
+    }
+
+    #[test]
+    fn allows_addresses_adjacent_to_oracle_and_azure_metadata() {
+        for ip in [
+            "191.255.255.255",
+            "192.0.1.0",
+            "168.63.129.15",
+            "168.63.129.17",
+        ] {
+            assert!(!is_local_network(v4(ip)), "{ip} should be allowed");
+        }
+    }
+
+    #[test]
     fn denies_ipv6_local() {
         for ip in ["::1", "::", "fc00::1", "fd12:3456::1", "fe80::1"] {
             assert!(is_local_network(v6(ip)), "{ip} should be denied");
@@ -190,6 +223,15 @@ mod tests {
         assert!(is_local_network(v6("::ffff:127.0.0.1")));
         assert!(is_local_network(v6("::ffff:192.168.1.1")));
         assert!(!is_local_network(v6("::ffff:8.8.8.8")));
+    }
+
+    #[test]
+    fn denies_ipv4_compatible_local() {
+        // Deprecated IPv4-compatible form ::a.b.c.d (::/96, RFC4291).
+        assert!(is_local_network(v6("::127.0.0.1")));
+        assert!(is_local_network(v6("::10.0.0.1")));
+        assert!(is_local_network(v6("::169.254.169.254")));
+        assert!(!is_local_network(v6("::8.8.8.8")));
     }
 
     #[test]

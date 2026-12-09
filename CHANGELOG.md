@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented in this file.
 
+## [Unreleased]
+
+### Security
+
+- `deny_local_network()` now also rejects `192.0.0.0/24` (which holds
+  Oracle Cloud's second metadata address, `192.0.0.192`), Azure WireServer
+  (`168.63.129.16`), and IPv4-compatible IPv6 addresses (`::a.b.c.d`) whose
+  embedded IPv4 address is local. All three were previously allowed.
+
 ## [0.2.0] - 2026-09-28
 
 ### Breaking changes
