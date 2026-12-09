@@ -23,6 +23,14 @@ All notable changes to this project are documented in this file.
 
 Thanks to @notzenco for reporting these issues.
 
+- IPv4 deny rules added with `deny_cidr` / `deny_ip_when` could be bypassed
+  by an IPv6 address carrying the same IPv4 destination, e.g.
+  `::ffff:203.0.113.5` as an IP literal or an attacker-controlled AAAA
+  record. Deny rules are now also checked against the embedded IPv4
+  address (IPv4-mapped, IPv4-compatible, IPv4-translated, NAT64
+  `64:ff9b::/96` and 6to4). Allow rules still match only the address
+  as-is. `deny_local_network()` was not affected. (GHSA-7x3m-3gp9-wcpf)
+
 The following ranges are intentionally **not** denied by
 `deny_local_network()`:
 

@@ -1,4 +1,4 @@
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 
 /// Returns `true` if `ip` belongs to a local / non-routable network.
 ///
@@ -23,8 +23,8 @@ use std::net::IpAddr;
 /// AWS / GCP / Azure / DigitalOcean / Oracle / Hetzner / IBM Cloud
 /// metadata endpoints all live in `169.254.169.254` (link-local) and are
 /// therefore covered. Oracle Cloud Classic additionally serves metadata at
-/// `192.0.0.192`, covered by `192.0.0.0/24`. AWS IPv6 metadata (`fd00:ec2::254`) falls
-/// inside the IPv6 ULA range and is covered too.
+/// `192.0.0.192`, covered by `192.0.0.0/24`. AWS IPv6 metadata
+/// (`fd00:ec2::254`) falls inside the IPv6 ULA range and is covered too.
 ///
 /// **Not covered:** Azure WireServer (`168.63.129.16`). It is a public
 /// address reachable from Azure VMs that serves instance configuration, so
@@ -80,23 +80,36 @@ pub fn is_local_network(ip: IpAddr) -> bool {
             if segs[0] & 0xffc0 == 0xfe80 {
                 return true;
             }
-            // IPv4-mapped (::ffff:a.b.c.d) and the deprecated IPv4-compatible
-            // form (::a.b.c.d) — delegate to v4 check. `::` and `::1` were
-            // already handled above.
-            if let Some(v4) = v6.to_ipv4() {
-                return is_local_network(IpAddr::V4(v4));
-            }
-            // NAT64 well-known prefix (64:ff9b::/96, RFC6052), 6to4
-            // (2002::/16, RFC3056) and IPv4-translated (::ffff:0:0:0/96,
-            // RFC7915) addresses embed an IPv4 address that can be used to
-            // reach an internal v4 target via a translating gateway. Extract
-            // it and re-check against the v4 rules.
-            if let Some(v4) = embedded_ipv4(segs) {
+            // IPv6 forms that carry an IPv4 destination (IPv4-mapped,
+            // IPv4-compatible, IPv4-translated, NAT64, 6to4) — re-check the
+            // embedded address against the v4 rules.
+            if let Some(v4) = embedded_ipv4(ip) {
                 return is_local_network(IpAddr::V4(v4));
             }
             false
         }
     }
+}
+
+/// Returns the IPv4 destination carried inside an IPv6 address, if any.
+///
+/// Recognised forms: IPv4-mapped (`::ffff:a.b.c.d`), IPv4-compatible
+/// (`::a.b.c.d`, except `::` and `::1`), IPv4-translated
+/// (`::ffff:0:a.b.c.d`, RFC7915), the NAT64 well-known prefix
+/// (`64:ff9b::/96`, RFC6052) and 6to4 (`2002::/16`, RFC3056). Connecting to
+/// any of these can reach the embedded IPv4 host (directly on dual-stack
+/// sockets for IPv4-mapped, or via a translator / relay for the others), so
+/// IP rules must consider the embedded address too. Returns `None` for IPv4
+/// input and for any other IPv6 address.
+pub(crate) fn embedded_ipv4(ip: IpAddr) -> Option<Ipv4Addr> {
+    let IpAddr::V6(v6) = ip else {
+        return None;
+    };
+    if v6.is_unspecified() || v6.is_loopback() {
+        return None;
+    }
+    v6.to_ipv4()
+        .or_else(|| embedded_ipv4_in_prefix(v6.segments()))
 }
 
 /// Extracts an IPv4 address embedded in an IPv6 address via the NAT64
@@ -107,7 +120,7 @@ pub fn is_local_network(ip: IpAddr) -> bool {
 /// address, so e.g. `64:ff9b::7f00:1` maps to `127.0.0.1` and `2002:7f00:1::`
 /// maps to `127.0.0.1` — both classic SSRF bypasses on networks where a
 /// translating gateway is present. Returns `None` for any other address.
-fn embedded_ipv4(segs: [u16; 8]) -> Option<std::net::Ipv4Addr> {
+fn embedded_ipv4_in_prefix(segs: [u16; 8]) -> Option<Ipv4Addr> {
     // NAT64 well-known prefix 64:ff9b::/96 — IPv4 is the last 32 bits.
     if segs[0] == 0x0064
         && segs[1] == 0xff9b
@@ -116,7 +129,7 @@ fn embedded_ipv4(segs: [u16; 8]) -> Option<std::net::Ipv4Addr> {
         && segs[4] == 0
         && segs[5] == 0
     {
-        return Some(std::net::Ipv4Addr::new(
+        return Some(Ipv4Addr::new(
             (segs[6] >> 8) as u8,
             (segs[6] & 0xff) as u8,
             (segs[7] >> 8) as u8,
@@ -132,7 +145,7 @@ fn embedded_ipv4(segs: [u16; 8]) -> Option<std::net::Ipv4Addr> {
         && segs[4] == 0xffff
         && segs[5] == 0
     {
-        return Some(std::net::Ipv4Addr::new(
+        return Some(Ipv4Addr::new(
             (segs[6] >> 8) as u8,
             (segs[6] & 0xff) as u8,
             (segs[7] >> 8) as u8,
@@ -141,7 +154,7 @@ fn embedded_ipv4(segs: [u16; 8]) -> Option<std::net::Ipv4Addr> {
     }
     // 6to4 2002::/16 — IPv4 is bits 16..48 (segs[1] and segs[2]).
     if segs[0] == 0x2002 {
-        return Some(std::net::Ipv4Addr::new(
+        return Some(Ipv4Addr::new(
             (segs[1] >> 8) as u8,
             (segs[1] & 0xff) as u8,
             (segs[2] >> 8) as u8,
@@ -155,6 +168,30 @@ fn embedded_ipv4(segs: [u16; 8]) -> Option<std::net::Ipv4Addr> {
 mod tests {
     use super::*;
     use crate::test_support::*;
+
+    // --- embedded_ipv4 ----------------------------------------------------
+
+    #[test]
+    fn embedded_ipv4_extracts_all_forms() {
+        let want = Some(Ipv4Addr::new(203, 0, 113, 5));
+        for ip in [
+            "::ffff:203.0.113.5",
+            "::203.0.113.5",
+            "::ffff:0:203.0.113.5",
+            "64:ff9b::203.0.113.5",
+            "2002:cb00:7105::",
+        ] {
+            assert_eq!(embedded_ipv4(v6(ip)), want, "{ip}");
+        }
+    }
+
+    #[test]
+    fn embedded_ipv4_ignores_other_addresses() {
+        for ip in ["::", "::1", "2606:4700:4700::1111", "64:ff9b:1::cb00:7105"] {
+            assert_eq!(embedded_ipv4(v6(ip)), None, "{ip}");
+        }
+        assert_eq!(embedded_ipv4(v4("203.0.113.5")), None);
+    }
 
     // --- is_local_network -------------------------------------------------
 

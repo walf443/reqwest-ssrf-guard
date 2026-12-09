@@ -97,7 +97,12 @@ let acl = Acl::new()
     .deny_local_network()
     .deny_cidr("168.63.129.16/32".parse().unwrap());
 # assert!(!acl.is_allowed_ip("168.63.129.16".parse().unwrap()));
+# assert!(!acl.is_allowed_ip("::ffff:168.63.129.16".parse().unwrap()));
 ```
+
+IPv4 deny rules also apply to IPv6 addresses that carry the same IPv4
+destination (`::ffff:168.63.129.16`, NAT64, 6to4, ...), so this cannot be
+bypassed by wrapping the address in IPv6.
 
 `deny_non_default_ports()` rejects URLs with an explicit non-default port
 such as `http://example.com:6379/`, a common way to reach internal
