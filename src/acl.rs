@@ -40,6 +40,19 @@ use crate::{AclError, is_local_network};
 /// the address as-is, so an IPv4 allow rule never opens a path through a
 /// translator. Allow the IPv6 form explicitly if you need it.
 ///
+/// Forms whose embedded IPv4 position is not fixed are **not** unwrapped:
+/// local-use NAT64 (`64:ff9b:1::/48`), network-specific NAT64 prefixes,
+/// Teredo (`2001::/32`) and ISATAP interface identifiers. If your network
+/// routes such a prefix to a translator or relay, deny the whole prefix with
+/// [`deny_cidr`](Self::deny_cidr). ([`deny_local_network`](Self::deny_local_network)
+/// already denies `64:ff9b:1::/48` and Teredo outright.)
+///
+/// Because an explicit allow wins, a broad IPv6 allow rule also allows the
+/// translator forms inside it. For example `allow_cidr("2000::/3")` covers
+/// 6to4 (`2002::/16`), so `2002:7f00:1::` would be allowed even though it
+/// carries `127.0.0.1`. Keep IPv6 allow rules narrow, or exclude those
+/// prefixes from them.
+///
 /// Rule order does not matter within a layer.
 ///
 /// Independently of both layers, [`validate_url`](Self::validate_url) can
