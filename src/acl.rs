@@ -36,9 +36,35 @@ use crate::{AclError, is_local_network};
 /// `::ffff:0:a.b.c.d`, NAT64 `64:ff9b::/96` and 6to4 `2002::/16`) are
 /// checked against `deny_*` rules twice: once as-is and once as the embedded
 /// IPv4 address. An IPv4 deny rule such as `deny_cidr("203.0.113.0/24")`
-/// therefore also rejects `::ffff:203.0.113.5`. `allow_*` rules match only
-/// the address as-is, so an IPv4 allow rule never opens a path through a
-/// translator. Allow the IPv6 form explicitly if you need it.
+/// therefore also rejects `::ffff:203.0.113.5`.
+///
+/// `allow_*` rules, by contrast, match only the address as-is. This is
+/// deliberate:
+///
+/// * An explicit allow wins over every deny rule. If IPv4 allow rules also
+///   matched embedded addresses, `allow_cidr("93.184.215.0/24")` would
+///   override a `deny_cidr("2002::/16")` that blocks 6to4 on purpose.
+///   Because only deny rules see the embedded address, this check never
+///   allows anything that the as-is rules would deny.
+/// * The embedded IPv4 address is not always the same destination. For 6to4,
+///   `2002:aabb:ccdd::/48` is a whole IPv6 network behind the 6to4 router at
+///   `aa.bb.cc.dd`, so allowing that IPv4 address must not allow the network.
+///
+/// As a consequence, an IPv4 allowlist does not cover the same hosts reached
+/// through IPv6 on an IPv6-only network with NAT64/DNS64, where IPv4-only
+/// hosts resolve to `64:ff9b::a.b.c.d`. Allow the IPv6 form explicitly
+/// there:
+///
+/// ```
+/// # use reqwest_ssrf_guard::Acl;
+/// let acl = Acl::new()
+///     .default_deny()
+///     .allow_cidr("93.184.215.0/24".parse().unwrap())
+///     // Same hosts via the NAT64 well-known prefix (64:ff9b::93.184.215.0/120).
+///     .allow_cidr("64:ff9b::5db8:d700/120".parse().unwrap());
+/// assert!(acl.is_allowed_ip("93.184.215.14".parse().unwrap()));
+/// assert!(acl.is_allowed_ip("64:ff9b::5db8:d70e".parse().unwrap()));
+/// ```
 ///
 /// Forms whose embedded IPv4 position is not fixed are **not** unwrapped:
 /// local-use NAT64 (`64:ff9b:1::/48`), network-specific NAT64 prefixes,
