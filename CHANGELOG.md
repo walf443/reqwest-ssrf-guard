@@ -2,7 +2,11 @@
 
 All notable changes to this project are documented in this file.
 
-## [Unreleased]
+## [0.3.0] - 2026-12-09
+
+This release fixes two security issues. Both change which addresses are
+denied, so they ship as a minor-version bump; nothing that was previously
+denied is now allowed.
 
 ### Security
 
@@ -96,5 +100,6 @@ Use `deny_cidr` if you need any of them denied.
 
 - Initial release.
 
+[0.3.0]: https://github.com/walf443/reqwest-ssrf-guard/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/walf443/reqwest-ssrf-guard/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/walf443/reqwest-ssrf-guard/releases/tag/v0.1.0
